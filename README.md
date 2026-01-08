@@ -33,6 +33,14 @@ Installing dependencies
 
 - Windows: you must also install the Tesseract OCR engine and make sure it's on your PATH. Download from https://github.com/tesseract-ocr/tesseract/releases or use a package manager.
 
+OCR multi-language support
+
+- By default OCR uses English. To enable multiple languages (for Indian languages like Hindi/Tamil/etc) set the `OCR_LANGS` environment variable with comma-separated Tesseract language codes, for example:
+
+  - `OCR_LANGS=eng,hin,tam`
+
+- You must install the corresponding Tesseract language data (tessdata) for each language you want to use.
+
 LLM configuration
 
 - Preferred backends:

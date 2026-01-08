@@ -31,7 +31,7 @@ def read_pdf_file(path: Path) -> str:
     return "\n".join(text_chunks)
 
 
-def read_image_file(path: Path) -> str:
+def read_image_file(path: Path, ocr_langs: List[str] | None = None) -> str:
     try:
         from PIL import Image
     except Exception as e:  # pragma: no cover - dependency check
@@ -47,17 +47,30 @@ def read_image_file(path: Path) -> str:
         ) from e
 
     img = Image.open(path)
-    return pytesseract.image_to_string(img)
+
+    # Compose tesseract lang string (e.g., 'eng+hin+tam')
+    if ocr_langs:
+        lang_str = "+".join([l.strip() for l in ocr_langs if l and l.strip()])
+    else:
+        lang_str = "eng"
+
+    try:
+        return pytesseract.image_to_string(img, lang=lang_str)
+    except Exception as e:
+        # Surface helpful message if language data missing or tesseract not configured
+        raise MissingDependencyError(
+            f"OCR failed for languages '{lang_str}': {e}. Ensure Tesseract is installed and the requested language data is present (tessdata)."
+        ) from e
 
 
-def extract_text_from_path(path: Path) -> str:
+def extract_text_from_path(path: Path, ocr_langs: List[str] | None = None) -> str:
     suffix = path.suffix.lower()
     if suffix in TEXT_EXTS:
         return read_text_file(path)
     if suffix in PDF_EXTS:
         return read_pdf_file(path)
     if suffix in IMAGE_EXTS:
-        return read_image_file(path)
+        return read_image_file(path, ocr_langs=ocr_langs)
     # Fallback: try reading as text
     try:
         return read_text_file(path)
@@ -71,14 +84,24 @@ def find_files(base_dir: Path) -> List[Path]:
 
 
 def collect_texts(base_dir: Path, extensions: List[str] = None) -> Dict[Path, str]:
+    import os
+
     base_dir = Path(base_dir)
     files = find_files(base_dir)
     out = {}
+
+    # Read OCR languages from environment variable (comma-separated), if present
+    ocr_env = os.getenv("OCR_LANGS")
+    if ocr_env:
+        ocr_langs = [p.strip() for p in ocr_env.split(",") if p.strip()]
+    else:
+        ocr_langs = None
+
     for f in files:
         if extensions and f.suffix.lower() not in [e.lower() for e in extensions]:
             continue
         try:
-            text = extract_text_from_path(f)
+            text = extract_text_from_path(f, ocr_langs=ocr_langs)
             if text and text.strip():
                 out[f] = text
         except MissingDependencyError:
