@@ -44,6 +44,13 @@ def node_summarize_texts(texts_map: Dict[str, str], llm=None) -> Optional[str]:
     return summarize_texts_with_llm(texts, llm=llm)
 
 
+def node_answer_questions(query: str, base_dir: Path, questions: List[str], llm=None):
+    """LangGraph-compatible node: answer questions for a query/base_dir."""
+    from .pipeline import answer_questions_for_query
+
+    return answer_questions_for_query(query, base_dir, questions, llm=llm)
+
+
 
 
 

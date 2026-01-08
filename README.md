@@ -18,6 +18,12 @@ Quick start
 
    python scripts/run_summary.py "some query text" --base-dir ./data
 
+   You can also ask specific questions about the matched documents using `-Q/--question` (repeatable) or provide a file of questions with `--questions-file` (one question per line):
+
+   ```bash
+   python scripts/run_summary.py "some query text" -Q "What is the main conclusion?" -Q "Any critical dates?" --questions-file questions.txt
+   ```
+
 Notes
 
 - The code uses `pdfplumber` for PDF text extraction and `pytesseract` + `Pillow` for image OCR.
@@ -36,13 +42,16 @@ Installing dependencies
 LLM configuration
 
 - Preferred backends:
-  - **OpenAI** via LangChain (if `OpenAI` is available in `langchain`)
-  - **ChatOllama** (used automatically if OpenAI isn't available)
+  - **ChatOllama / Ollama** (preferred)
+  - **OpenAI** (fallback)
 
 - ChatOllama:
-  - If a ChatOllama integration is installed (`langchain.llms.ChatOllama`, `langchain_ollama.ChatOllama`, or `ollama.ChatOllama`), the code will instantiate it as `ChatOllama(model="llama3.1:latest", temperature=0)` when OpenAI isn't present.
+  - If a ChatOllama integration is installed (`langchain_ollama.ChatOllama`), the code will instantiate it as `ChatOllama(model="llama3.1:latest", temperature=0)`.
 
-- If neither OpenAI nor ChatOllama is available, the library raises a clear `RuntimeError` instructing you to install/configure one of the supported backends.
+- OpenAI:
+  - If Ollama isn't available but LangChain's OpenAI is, it will be used as a fallback. The code wraps OpenAI to expose an `.invoke(prompt)` method so the rest of the code can call `.invoke` uniformly.
+
+- If neither Ollama nor OpenAI is available, the library raises a clear `RuntimeError` instructing you to install/configure one of the supported backends.
 
 Helper: get_default_llm()
 

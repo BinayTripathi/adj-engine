@@ -9,158 +9,68 @@ def _chunk_text(text: str, max_chars: int = 3000):
         yield text[i : i + max_chars]
 
 
-def _call_llm(llm, prompt: str) -> str:
-    """Invoke an LLM-like object using common interfaces and return text output.
 
-    Tries, in order:
-    - direct call llm(prompt)
-    - llm.predict(prompt)
-    - llm.generate(prompt) and extracts text from common return shapes
-    - llm.generate_one / llm.completion / llm.complete
-
-    Raises TypeError if no supported invocation interface is found.
-    """
-    # Direct callable
-    try:
-        return llm(prompt)
-    except TypeError:
-        pass
-
-    # Try predict-like
-    if hasattr(llm, "predict"):
-        try:
-            out = llm.predict(prompt)
-            if isinstance(out, str):
-                return out
-        except Exception:
-            pass
-
-    # Candidate method names that may exist on Chat/LLM objects
-    candidate_methods = ["generate", "generate_one", "complete", "completion", "chat"]
-
-    def _make_human_message_obj(prompt: str):
-        # Prefer LangChain's HumanMessage type if available
-        try:
-            from langchain.schema import HumanMessage
-
-            return HumanMessage(content=prompt)
-        except Exception:
-            class SimpleMsg:
-                def __init__(self, content):
-                    self.content = content
-
-            return SimpleMsg(prompt)
-
-    def _try_call_with_messages(fn, prompt: str):
-        # Try with a list of message-like objects
-        msg_obj = _make_human_message_obj(prompt)
-        try:
-            return fn([msg_obj])
-        except Exception:
-            # Try passing as dict role/content
-            try:
-                return fn([{"role": "user", "content": prompt}])
-            except Exception:
-                raise
-
-    for name in candidate_methods:
-        fn = getattr(llm, name, None)
-        if fn is None:
-            continue
-        try:
-            out = fn(prompt)
-        except TypeError:
-            # Method signature doesn't accept a simple prompt; try kwargs then messages
-            tried = False
-            try:
-                out = fn(prompt, max_tokens=150)
-                tried = True
-            except Exception:
-                pass
-            if not tried:
-                try:
-                    out = _try_call_with_messages(fn, prompt)
-                except Exception:
-                    continue
-        except AttributeError as e:
-            # Handle Chat APIs that expect message objects (error like: 'str' object has no attribute 'content')
-            if "has no attribute 'content'" in str(e) or "object has no attribute 'content'" in str(e):
-                try:
-                    out = _try_call_with_messages(fn, prompt)
-                except Exception:
-                    continue
-            else:
-                raise
-
-        # Parse various return shapes
-        if isinstance(out, str):
-            return out
-        # LangChain LLMResult-like: has .generations (list[list[Generation]])
-        gen = getattr(out, "generations", None)
-        if gen:
-            try:
-                first = gen[0][0]
-                text = getattr(first, "text", None)
-                if text:
-                    return text
-            except Exception:
-                pass
-        # OpenAI-like dict with choices
-        if isinstance(out, dict) and "choices" in out and out["choices"]:
-            c = out["choices"][0]
-            if isinstance(c, dict):
-                for k in ("text", "message", "output"):
-                    if k in c:
-                        return c[k]
-            else:
-                return str(c)
-        # list returns
-        if isinstance(out, list) and out:
-            first = out[0]
-            if isinstance(first, dict):
-                for k in ("text", "message", "output"):
-                    if k in first:
-                        return first[k]
-            if isinstance(first, str):
-                return first
-        # Fallback to string
-        try:
-            return str(out)
-        except Exception:
-            continue
-
-    raise TypeError("LLM object is not callable and no known inference method found")
 
 
 def _get_llm():
     """Return an LLM instance.
 
-    Behavior:
-    - Prefer OpenAI (LangChain's OpenAI) if available
-    - Otherwise instantiate ChatOllama(model="llama3.1:latest", temperature=0)
+    Simplified behavior:
+    - Prefer ChatOllama (Ollama) if available
+    - Otherwise fall back to OpenAI (via LangChain)
+    - Wrap OpenAI to expose `.invoke(prompt)` so callers can assume `.invoke` exists
     - If neither is available, raise RuntimeError
     """
-    # Try OpenAI via LangChain
-    try:
-        try:
-            from langchain.llms import OpenAI
-
-            return OpenAI()
-        except Exception:
-            from langchain import OpenAI
-
-            return OpenAI()
-    except Exception:
-        pass
-
+    # Prefer ChatOllama (Ollama)
     try:
         from langchain_ollama import ChatOllama
+
         return ChatOllama(model="llama3.1:latest", temperature=0)
     except Exception:
         pass
 
+    # Fallback to OpenAI (via LangChain)
+    try:
+        try:
+            from langchain.llms import OpenAI as LCOpenAI
+
+            inst = LCOpenAI()
+        except Exception:
+            from langchain import OpenAI as LCOpenAI
+
+            inst = LCOpenAI()
+
+        # Ensure the returned object has an .invoke(prompt) method
+        if not hasattr(inst, "invoke"):
+            class _OpenAIInvokeWrapper:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def invoke(self, prompt: str):
+                    # Use __call__ or predict if available
+                    try:
+                        out = self._inner(prompt)
+                    except Exception:
+                        out = getattr(self._inner, "predict", lambda p: str(self._inner(p)))(prompt)
+
+                    class _Resp:
+                        def __init__(self, content):
+                            self.content = content
+
+                    if isinstance(out, str):
+                        return _Resp(out)
+                    # If LangChain OpenAI returns an object, try to extract text-like fields
+                    text = getattr(out, "content", None) or getattr(out, "text", None) or str(out)
+                    return _Resp(text)
+
+            return _OpenAIInvokeWrapper(inst)
+
+        return inst
+    except Exception:
+        pass
+
     raise RuntimeError(
-        "No supported LLM backend available. Install and configure OpenAI or ChatOllama, or pass an instantiated LLM to the summarize function."
+        "No supported LLM backend available. Install and configure Ollama (preferred) or OpenAI, or pass an instantiated LLM to the summarize function."
     )
 
 
@@ -181,9 +91,20 @@ def get_default_llm(raise_on_missing: bool = False):
         return None
 
 
-def summarize_texts_with_llm(texts: List[str], llm=None) -> str:
-    if not llm:
-        llm = _get_llm()
+def summarize_texts_with_llm(texts: List[str], llm=None) -> Optional[str]:
+    """Summarize a list of text chunks using an available LLM.
+
+    This version calls `llm.invoke(prompt)` directly and extracts `.content` when present.
+    If no LLM is available, return None.
+    """
+    if llm is None:
+        llm = get_default_llm()
+
+    if llm is None:
+        return None
+
+    if not hasattr(llm, "invoke"):
+        raise RuntimeError("Provided LLM does not implement .invoke(prompt); pass a compatible LLM")
 
     # Simple strategy: summarize chunks then summarize summaries
     summaries = []
@@ -191,20 +112,32 @@ def summarize_texts_with_llm(texts: List[str], llm=None) -> str:
         for chunk in _chunk_text(t, max_chars=3000):
             prompt = (
                 "You are a concise summarizer. Given the following text delimited by triple backticks, "
-                "provide a short, clear summary (3-5 sentences).\n\n```") + chunk + "```"
-            #s = _call_llm(llm, prompt)
-            s = llm.invoke(prompt)
-            print(f"Intermediate summary:\n{s}\n")
-            summaries.append(s.content.strip())
+                "provide a short, clear summary (3-5 sentences).\n\n```"
+            ) + chunk + "```"
+
+            try:
+                s_obj = llm.invoke(prompt)
+            except Exception as e:
+                raise RuntimeError("LLM invocation failed during intermediate summarization") from e
+
+            s_text = getattr(s_obj, "content", str(s_obj))
+            summaries.append(s_text.strip())
 
     # Final summary
     combined = "\n".join(summaries)
     final_prompt = (
         "You are a concise summarizer. Given the following intermediate summaries, "
-        "produce a final concise summary (3-5 sentences).\n\n```") + combined + "```"
-    #final = _call_llm(llm, final_prompt)
-    final : str = llm.invoke(final_prompt)
-    return final.content.strip()
+        "produce a final concise summary (3-5 sentences).\n\n```"
+    ) + combined + "```"
+
+    try:
+        final_obj = llm.invoke(final_prompt)
+    except Exception as e:
+        raise RuntimeError("LLM invocation failed during final summarization") from e
+
+    final_text = getattr(final_obj, "content", str(final_obj))
+
+    return final_text.strip()
 
 
 def summarize_for_query(query: str, base_dir: Path, llm=None) -> Optional[str]:
@@ -224,6 +157,56 @@ def summarize_for_query(query: str, base_dir: Path, llm=None) -> Optional[str]:
         texts = list(all_texts_map.values())
 
     return summarize_texts_with_llm(texts, llm=llm)
+
+
+def answer_questions_for_query(query: str, base_dir: Path, questions: List[str], llm=None, max_context_chars: int = 2000) -> dict:
+    """Answer a list of questions based on files matching `query` (or all files if no match).
+
+    Returns a dict mapping question -> answer (or None if LLM not available or no text found).
+    """
+    if not questions:
+        return {}
+
+    # Determine LLM
+    if llm is None:
+        try:
+            llm = get_default_llm()
+        except Exception:
+            llm = None
+    if llm is None:
+        # No LLM available, return None for each question
+        return {q: None for q in questions}
+
+    matches = search_for_text_in_dir(query, base_dir)
+    if matches:
+        texts_map = {str(p): collect_texts(base_dir, extensions=None)[p] for p in matches}
+    else:
+        all_texts_map = collect_texts(base_dir)
+        if not all_texts_map:
+            return {q: None for q in questions}
+        texts_map = {str(k): v for k, v in all_texts_map.items()}
+
+    # Combine context up to max_context_chars
+    combined = "\n\n".join(texts_map.values())
+    if len(combined) > max_context_chars:
+        combined = combined[:max_context_chars]
+
+    results = {}
+    for q in questions:
+        prompt = (
+            "You are a helpful assistant. Use the context delimited by triple backticks to answer the question concisely. "
+            "If the answer cannot be found in the context, reply with: 'I don't know'.\n\nContext:\n```"
+        ) + combined + "```\n\nQuestion: " + q + "\n\nAnswer:"
+
+        try:
+            out = llm.invoke(prompt)
+            ans = getattr(out, "content", str(out))
+        except Exception:
+            ans = None
+
+        results[q] = ans
+
+    return results
 
 
 
